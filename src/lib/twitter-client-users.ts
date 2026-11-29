@@ -160,6 +160,11 @@ export function withUsers<TBase extends AbstractConstructor<TwitterClientBase>>(
      * Fetch the account associated with the current cookies
      */
     async getCurrentUser(): Promise<CurrentUserResult> {
+      const viewerResult = await this.getCurrentUserViaGraphQL();
+      if (viewerResult.success) {
+        return viewerResult;
+      }
+
       const candidateUrls = [
         'https://x.com/i/api/account/settings.json',
         'https://api.twitter.com/1.1/account/settings.json',
@@ -167,7 +172,7 @@ export function withUsers<TBase extends AbstractConstructor<TwitterClientBase>>(
         'https://api.twitter.com/1.1/account/verify_credentials.json?skip_status=true&include_entities=false',
       ];
 
-      let lastError: string | undefined;
+      let lastError: string | undefined = viewerResult.error;
 
       for (const url of candidateUrls) {
         try {
@@ -280,6 +285,56 @@ export function withUsers<TBase extends AbstractConstructor<TwitterClientBase>>(
         success: false,
         error: lastError ?? 'Unknown error fetching current user',
       };
+    }
+
+    private async getCurrentUserViaGraphQL(): Promise<CurrentUserResult> {
+      try {
+        const queryId = await this.getQueryId('viewerQuery');
+        // The x-web Relay client sends these provider flags; the endpoint rejects requests without them.
+        const variables = {
+          __relay_internal__pv__groktabeducationenabledrelayprovider: false,
+          __relay_internal__pv__xclientsfeaturesappviewerisloggedinrelayprovider: true,
+        };
+        const params = new URLSearchParams({ variables: JSON.stringify(variables) });
+        const response = await this.fetchWithTimeout(
+          `${TWITTER_API_BASE}/${queryId}/viewerQuery?${params.toString()}`,
+          {
+            method: 'GET',
+            headers: this.getHeaders(),
+          },
+        );
+
+        if (!response.ok) {
+          const text = await response.text();
+          return { success: false, error: `HTTP ${response.status}: ${text.slice(0, 200)}` };
+        }
+
+        // biome-ignore lint/suspicious/noExplicitAny: Twitter API response is dynamic here
+        const data: any = await response.json();
+        const result = data?.data?.viewer?.user_results?.result;
+        const userId = typeof result?.rest_id === 'string' ? result.rest_id : null;
+        const username =
+          typeof result?.core?.screen_name === 'string'
+            ? result.core.screen_name
+            : typeof result?.legacy?.screen_name === 'string'
+              ? result.legacy.screen_name
+              : null;
+        const name =
+          typeof result?.core?.name === 'string'
+            ? result.core.name
+            : typeof result?.legacy?.name === 'string'
+              ? result.legacy.name
+              : null;
+
+        if (!userId || !username) {
+          return { success: false, error: 'Could not determine current user from viewer query' };
+        }
+
+        this.clientUserId = userId;
+        return { success: true, user: { id: userId, username, name: name || username } };
+      } catch (error) {
+        return { success: false, error: error instanceof Error ? error.message : String(error) };
+      }
     }
 
     /**

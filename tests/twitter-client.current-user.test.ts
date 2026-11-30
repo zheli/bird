@@ -17,6 +17,30 @@ describe('TwitterClient getCurrentUser', () => {
     global.fetch = mockFetch as unknown as typeof fetch;
   });
 
+  it('uses the GraphQL viewer query first', async () => {
+    mockFetch.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        data: {
+          viewer: {
+            user_results: {
+              result: { rest_id: '777', core: { screen_name: 'viewer', name: 'Viewer Name' } },
+            },
+          },
+        },
+      }),
+    });
+
+    const client = new TwitterClient({ cookies: validCookies });
+    const result = await client.getCurrentUser();
+
+    expect(result.success).toBe(true);
+    expect(result.user).toEqual({ id: '777', username: 'viewer', name: 'Viewer Name' });
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+    expect(mockFetch).toHaveBeenCalledWith(expect.stringContaining('/viewerQuery?'), expect.any(Object));
+  });
+
   it('returns mapped user details when present', async () => {
     mockFetch.mockResolvedValue({
       ok: true,
@@ -71,6 +95,7 @@ describe('TwitterClient getCurrentUser', () => {
       .mockResolvedValueOnce({ ok: false, status: 404, text: async () => 'not found' })
       .mockResolvedValueOnce({ ok: false, status: 404, text: async () => 'not found' })
       .mockResolvedValueOnce({ ok: false, status: 404, text: async () => 'not found' })
+      .mockResolvedValueOnce({ ok: false, status: 404, text: async () => 'not found' })
       .mockResolvedValueOnce({
         ok: true,
         status: 200,
@@ -83,11 +108,12 @@ describe('TwitterClient getCurrentUser', () => {
     expect(result.success).toBe(true);
     expect(result.user?.username).toBe('fallback');
     expect(result.user?.id).toBe('999');
-    expect(mockFetch).toHaveBeenCalledTimes(5);
+    expect(mockFetch).toHaveBeenCalledTimes(6);
   });
 
   it('skips an endpoint when JSON parsing fails', async () => {
     mockFetch
+      .mockResolvedValueOnce({ ok: false, status: 404, text: async () => 'not found' })
       .mockResolvedValueOnce({
         ok: true,
         status: 200,
@@ -110,11 +136,12 @@ describe('TwitterClient getCurrentUser', () => {
 
     expect(result.success).toBe(true);
     expect(result.user).toEqual({ id: '12345', username: 'tester', name: 'Test User' });
-    expect(mockFetch).toHaveBeenCalledTimes(2);
+    expect(mockFetch).toHaveBeenCalledTimes(3);
   });
 
   it('continues on fetch errors and still succeeds via HTML fallback', async () => {
     mockFetch
+      .mockRejectedValueOnce(new Error('viewer boom'))
       .mockRejectedValueOnce(new Error('boom'))
       .mockResolvedValueOnce({ ok: false, status: 404, text: async () => 'not found' })
       .mockResolvedValueOnce({ ok: false, status: 404, text: async () => 'not found' })

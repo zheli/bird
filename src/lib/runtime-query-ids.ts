@@ -160,7 +160,9 @@ async function discoverBundles(fetchImpl: typeof fetch): Promise<string[]> {
   }
   const discovered = [...bundles];
   if (discovered.length === 0) {
-    throw new Error('No client bundles discovered; x.com layout may have changed.');
+    throw new Error(
+      'No client bundles discovered; x.com layout may have changed. Using the built-in query IDs instead.',
+    );
   }
   return discovered;
 }
@@ -240,6 +242,8 @@ export function createRuntimeQueryIdStore(options: RuntimeQueryIdsOptions = {}):
   let memorySnapshot: RuntimeQueryIdSnapshot | null = null;
   let loadOnce: Promise<RuntimeQueryIdSnapshot | null> | null = null;
   let refreshInFlight: Promise<RuntimeQueryIdSnapshotInfo | null> | null = null;
+  // Each auto-recovery retry would otherwise re-download the discovery pages only to fail the same way.
+  let discoveryFailure: Error | null = null;
 
   const loadSnapshot = async (): Promise<RuntimeQueryIdSnapshot | null> => {
     if (memorySnapshot) {
@@ -288,9 +292,18 @@ export function createRuntimeQueryIdStore(options: RuntimeQueryIdsOptions = {}):
       if (!opts.force && current?.isFresh) {
         return current;
       }
+      if (discoveryFailure) {
+        throw discoveryFailure;
+      }
 
       const targets = new Set(operationNames);
-      const bundleUrls = await discoverBundles(fetchImpl);
+      let bundleUrls: string[];
+      try {
+        bundleUrls = await discoverBundles(fetchImpl);
+      } catch (error) {
+        discoveryFailure = error instanceof Error ? error : new Error(String(error));
+        throw discoveryFailure;
+      }
       const discovered = await fetchAndExtract(fetchImpl, bundleUrls, targets);
       if (discovered.size === 0) {
         return current ?? null;
@@ -334,6 +347,7 @@ export function createRuntimeQueryIdStore(options: RuntimeQueryIdsOptions = {}):
     clearMemory() {
       memorySnapshot = null;
       loadOnce = null;
+      discoveryFailure = null;
     },
   };
 }

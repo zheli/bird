@@ -333,6 +333,8 @@ X rotates GraphQL “query IDs” frequently. Each GraphQL operation is addresse
 `bird` ships with a baseline mapping in `src/lib/query-ids.json` (copied into `dist/` on build). At runtime,
 it can refresh that mapping by scraping X’s public web client bundles and caching the result on disk.
 
+> **Note:** x.com now serves a new web client (`abs.twimg.com/x-web/`) that does not contain the operations `bird` uses. Runtime refresh therefore fails, and `bird` uses the built-in IDs. A failed refresh is not retried in the same run, and `bird query-ids --fresh` reports the failure and exits with code `1`. To update the built-in IDs, edit `src/lib/query-ids.json` or `FALLBACK_QUERY_IDS` in `src/lib/twitter-client-constants.ts`.
+
 Runtime cache:
 - Default path: `~/.config/bird/query-ids-cache.json`
 - Override path: `BIRD_QUERY_IDS_CACHE=/path/to/file.json`

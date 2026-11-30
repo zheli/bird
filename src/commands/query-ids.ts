@@ -42,7 +42,13 @@ export function registerQueryIdsCommand(program: Command, ctx: CliContext): void
 
       if (cmdOpts.fresh) {
         console.error(`${ctx.p('info')}Refreshing GraphQL query IDs…`);
-        await runtimeQueryIds.refresh(operations, { force: true });
+        try {
+          await runtimeQueryIds.refresh(operations, { force: true });
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          console.error(`${ctx.p('warn')}Could not refresh GraphQL query IDs: ${message}`);
+          process.exitCode = 1;
+        }
         console.error(`${ctx.p('info')}Refreshing feature overrides…`);
         await refreshFeatureOverridesCache();
       }
@@ -65,8 +71,10 @@ export function registerQueryIdsCommand(program: Command, ctx: CliContext): void
           );
           return;
         }
-        console.log(`${ctx.p('warn')}No cached query IDs yet.`);
-        console.log(`${ctx.p('info')}Run: bird query-ids --fresh`);
+        console.log(`${ctx.p('warn')}No cached query IDs yet; using the built-in IDs.`);
+        if (!cmdOpts.fresh) {
+          console.log(`${ctx.p('info')}Run: bird query-ids --fresh`);
+        }
         console.log(`features_path: ${featureSnapshot.cachePath}`);
         return;
       }

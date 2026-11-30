@@ -140,4 +140,28 @@ describe('runtime-query-ids', () => {
       'No client bundles discovered; x.com layout may have changed.',
     );
   });
+
+  it('does not repeat discovery after it failed, until memory is cleared', async () => {
+    const cacheDir = path.join(os.tmpdir(), `bird-test-${randomUUID()}`);
+    await mkdir(cacheDir, { recursive: true });
+    const cachePath = path.join(cacheDir, 'query-ids.json');
+
+    const fetchMock = vi.fn(async () => new Response('<html>no bundles</html>', { status: 200 }));
+
+    const store = createRuntimeQueryIdStore({
+      cachePath,
+      fetchImpl: fetchMock as unknown as typeof fetch,
+    });
+
+    await expect(store.refresh(['CreateTweet'], { force: true })).rejects.toThrow('No client bundles discovered');
+    const callsAfterFirst = fetchMock.mock.calls.length;
+    expect(callsAfterFirst).toBeGreaterThan(0);
+
+    await expect(store.refresh(['CreateTweet'], { force: true })).rejects.toThrow('No client bundles discovered');
+    expect(fetchMock).toHaveBeenCalledTimes(callsAfterFirst);
+
+    store.clearMemory();
+    await expect(store.refresh(['CreateTweet'], { force: true })).rejects.toThrow('No client bundles discovered');
+    expect(fetchMock.mock.calls.length).toBe(callsAfterFirst * 2);
+  });
 });

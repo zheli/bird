@@ -15,6 +15,7 @@ coverage/
 twitter-cli.bin
 bird
 .env
+bird-credentials.json
 .*.bun-build
 *.zip
 *.tar

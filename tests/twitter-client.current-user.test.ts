@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { runtimeQueryIds } from '../src/lib/runtime-query-ids.js';
 import { TwitterClient } from '../src/lib/twitter-client.js';
 import { validCookies } from './twitter-client-fixtures.js';
 
@@ -15,6 +16,37 @@ describe('TwitterClient getCurrentUser', () => {
   beforeEach(() => {
     mockFetch = vi.fn();
     global.fetch = mockFetch as unknown as typeof fetch;
+    vi.spyOn(runtimeQueryIds, 'getQueryId').mockResolvedValue('cached-viewer-id');
+    vi.spyOn(runtimeQueryIds, 'refresh').mockResolvedValue(null);
+  });
+
+  it('retries the X web endpoint with a newly discovered ID when the cached viewer ID returns 404', async () => {
+    vi.mocked(runtimeQueryIds.refresh).mockResolvedValue({
+      snapshot: {
+        fetchedAt: new Date().toISOString(),
+        ttlMs: 60_000,
+        ids: { viewerQuery: 'new-viewer-id' },
+        discovery: { pages: [], bundles: [] },
+      },
+      cachePath: runtimeQueryIds.cachePath,
+      ageMs: 0,
+      isFresh: true,
+    });
+    mockFetch.mockImplementation(async (url: string) => {
+      const request = new URL(url);
+      if (`${request.origin}${request.pathname}` === 'https://api.x.com/graphql/new-viewer-id/viewerQuery') {
+        return Response.json({
+          data: { viewer: { user_results: { result: { rest_id: '777', core: { screen_name: 'viewer' } } } } },
+        });
+      }
+      return new Response(null, { status: 404 });
+    });
+
+    const client = new TwitterClient({ cookies: validCookies });
+    expect(await client.getCurrentUser()).toEqual({
+      success: true,
+      user: { id: '777', username: 'viewer', name: 'viewer' },
+    });
   });
 
   it('uses the GraphQL viewer query first', async () => {

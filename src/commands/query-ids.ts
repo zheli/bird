@@ -1,5 +1,6 @@
 import type { Command } from 'commander';
 import type { CliContext } from '../cli/shared.js';
+import { VIEWER_OPERATION } from '../lib/relay-query-ids.js';
 import {
   type FeatureOverrides,
   getFeatureOverridesSnapshot,
@@ -38,6 +39,7 @@ export function registerQueryIdsCommand(program: Command, ctx: CliContext): void
         'Following',
         'Followers',
         'Likes',
+        VIEWER_OPERATION,
       ];
 
       if (cmdOpts.fresh) {

@@ -1,6 +1,7 @@
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import path from 'node:path';
+import { discoverViewerId, RELAY_BUNDLE_URL, VIEWER_OPERATION } from './relay-query-ids.js';
 
 const DEFAULT_CACHE_FILENAME = 'query-ids-cache.json';
 const DEFAULT_TTL_MS: number = 24 * 60 * 60 * 1000;
@@ -78,7 +79,7 @@ export type RuntimeQueryIdStore = {
 };
 
 async function fetchText(fetchImpl: typeof fetch, url: string): Promise<string> {
-  const response = await fetchImpl(url, { headers: HEADERS });
+  const response = await fetchImpl(url, { headers: HEADERS, signal: AbortSignal.timeout(5_000) });
   if (!response.ok) {
     const body = await response.text().catch(() => '');
     throw new Error(`HTTP ${response.status} for ${url}: ${body.slice(0, 120)}`);
@@ -146,16 +147,23 @@ async function writeSnapshotToDisk(cachePath: string, snapshot: RuntimeQueryIdSn
   await writeFile(cachePath, `${JSON.stringify(snapshot, null, 2)}\n`, 'utf8');
 }
 
-async function discoverBundles(fetchImpl: typeof fetch): Promise<string[]> {
+async function discoverBundles(fetchImpl: typeof fetch, targets: Set<string>): Promise<string[]> {
   const bundles = new Set<string>();
-  for (const page of DISCOVERY_PAGES) {
-    try {
-      const html = await fetchText(fetchImpl, page);
-      for (const match of html.matchAll(BUNDLE_URL_REGEX)) {
-        bundles.add(match[0]);
+  const patterns = [];
+  if (targets.has(VIEWER_OPERATION)) {
+    patterns.push(RELAY_BUNDLE_URL);
+  }
+  if ([...targets].some((name) => name !== VIEWER_OPERATION)) {
+    patterns.push(BUNDLE_URL_REGEX);
+  }
+  const pages = await Promise.allSettled(DISCOVERY_PAGES.map((page) => fetchText(fetchImpl, page)));
+  for (const page of pages) {
+    if (page.status === 'fulfilled') {
+      for (const pattern of patterns) {
+        for (const [url] of page.value.matchAll(pattern)) {
+          bundles.add(url);
+        }
       }
-    } catch {
-      // ignore discovery page failures; other pages often work
     }
   }
   const discovered = [...bundles];
@@ -239,7 +247,7 @@ export function createRuntimeQueryIdStore(options: RuntimeQueryIdsOptions = {}):
 
   let memorySnapshot: RuntimeQueryIdSnapshot | null = null;
   let loadOnce: Promise<RuntimeQueryIdSnapshot | null> | null = null;
-  let refreshInFlight: Promise<RuntimeQueryIdSnapshotInfo | null> | null = null;
+  let refreshInFlight: { key: string; result: Promise<RuntimeQueryIdSnapshotInfo | null> } | null = null;
 
   const loadSnapshot = async (): Promise<RuntimeQueryIdSnapshot | null> => {
     if (memorySnapshot) {
@@ -279,29 +287,42 @@ export function createRuntimeQueryIdStore(options: RuntimeQueryIdsOptions = {}):
     operationNames: string[],
     opts: { force?: boolean } = {},
   ): Promise<RuntimeQueryIdSnapshotInfo | null> => {
+    const targets = new Set(operationNames);
+    const key = JSON.stringify([opts.force === true, [...targets].sort()]);
     if (refreshInFlight) {
-      return refreshInFlight;
+      if (refreshInFlight.key === key) {
+        return refreshInFlight.result;
+      }
+      await refreshInFlight.result.catch(() => null);
+      return refresh(operationNames, opts);
     }
 
-    refreshInFlight = (async () => {
+    const result = (async () => {
       const current = await getSnapshotInfo();
-      if (!opts.force && current?.isFresh) {
+      if (!opts.force && current?.isFresh && operationNames.every((name) => current.snapshot.ids[name])) {
         return current;
       }
 
-      const targets = new Set(operationNames);
-      const bundleUrls = await discoverBundles(fetchImpl);
-      const discovered = await fetchAndExtract(fetchImpl, bundleUrls, targets);
+      const bundleUrls = await discoverBundles(fetchImpl, targets);
+      const legacyTargets = new Set([...targets].filter((name) => name !== VIEWER_OPERATION));
+      const [discovered, viewer] = await Promise.all([
+        fetchAndExtract(
+          fetchImpl,
+          bundleUrls.filter((url) => url.startsWith('https://abs.twimg.com/responsive-web/')),
+          legacyTargets,
+        ),
+        targets.has(VIEWER_OPERATION) ? discoverViewerId((url) => fetchText(fetchImpl, url), bundleUrls) : undefined,
+      ]);
+      if (viewer) {
+        discovered.set(VIEWER_OPERATION, viewer);
+      }
       if (discovered.size === 0) {
         return current ?? null;
       }
 
-      const ids: Record<string, string> = {};
-      for (const name of operationNames) {
-        const entry = discovered.get(name);
-        if (entry?.queryId) {
-          ids[name] = entry.queryId;
-        }
+      const ids = { ...current?.snapshot.ids };
+      for (const [name, entry] of discovered) {
+        ids[name] = entry.queryId;
       }
 
       const snapshot: RuntimeQueryIdSnapshot = {
@@ -310,7 +331,12 @@ export function createRuntimeQueryIdStore(options: RuntimeQueryIdsOptions = {}):
         ids,
         discovery: {
           pages: [...DISCOVERY_PAGES],
-          bundles: bundleUrls.map((url) => url.split('/').at(-1) ?? url),
+          bundles: [
+            ...new Set([
+              ...bundleUrls.map((url) => url.split('/').at(-1) ?? url),
+              ...Array.from(discovered.values(), (entry) => entry.bundle),
+            ]),
+          ],
         },
       };
 
@@ -322,7 +348,8 @@ export function createRuntimeQueryIdStore(options: RuntimeQueryIdsOptions = {}):
       refreshInFlight = null;
     });
 
-    return refreshInFlight;
+    refreshInFlight = { key, result };
+    return result;
   };
 
   return {

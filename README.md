@@ -244,6 +244,10 @@ Select a file via `--credentials-file`, `BIRD_CREDENTIALS_FILE`, or the
 credential source: token flags, token environment variables, and browsers are ignored.
 Invalid or missing files fail rather than silently using a different account.
 
+`bird check` reports whether credentials are available. Run `bird whoami` to verify
+that X accepts the session and see which account it belongs to. Bird discovers the
+viewer query from X's web client bundles and refreshes the cached ID if it returns 404.
+
 ## Config (JSON5)
 
 Config precedence: CLI flags > env vars > project config > global config.

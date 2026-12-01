@@ -1,3 +1,5 @@
+import { VIEWER_OPERATION } from './relay-query-ids.js';
+import { runtimeQueryIds } from './runtime-query-ids.js';
 import type { AbstractConstructor, Mixin, TwitterClientBase } from './twitter-client-base.js';
 import {
   SETTINGS_NAME_REGEX,
@@ -172,7 +174,7 @@ export function withUsers<TBase extends AbstractConstructor<TwitterClientBase>>(
         'https://api.twitter.com/1.1/account/verify_credentials.json?skip_status=true&include_entities=false',
       ];
 
-      let lastError: string | undefined = viewerResult.error;
+      let lastError: string | undefined;
 
       for (const url of candidateUrls) {
         try {
@@ -182,8 +184,7 @@ export function withUsers<TBase extends AbstractConstructor<TwitterClientBase>>(
           });
 
           if (!response.ok) {
-            const text = await response.text();
-            lastError = `HTTP ${response.status}: ${text.slice(0, 200)}`;
+            lastError = `HTTP ${response.status}`;
             continue;
           }
 
@@ -191,8 +192,8 @@ export function withUsers<TBase extends AbstractConstructor<TwitterClientBase>>(
           let data: any;
           try {
             data = await response.json();
-          } catch (error) {
-            lastError = error instanceof Error ? error.message : String(error);
+          } catch {
+            lastError = 'Could not parse account settings response';
             continue;
           }
 
@@ -283,34 +284,54 @@ export function withUsers<TBase extends AbstractConstructor<TwitterClientBase>>(
 
       return {
         success: false,
-        error: lastError ?? 'Unknown error fetching current user',
+        error: [viewerResult.error, lastError].filter(Boolean).join('; ') || 'Unknown error fetching current user',
       };
     }
 
     private async getCurrentUserViaGraphQL(): Promise<CurrentUserResult> {
       try {
-        const queryId = await this.getQueryId('viewerQuery');
+        const cachedId = await runtimeQueryIds.getQueryId(VIEWER_OPERATION);
+        const queryId = cachedId ?? (await runtimeQueryIds.refresh([VIEWER_OPERATION]))?.snapshot.ids[VIEWER_OPERATION];
+        if (!queryId) {
+          return { success: false, error: 'Could not discover the X viewer query ID' };
+        }
         // The x-web Relay client sends these provider flags; the endpoint rejects requests without them.
         const variables = {
           __relay_internal__pv__groktabeducationenabledrelayprovider: false,
           __relay_internal__pv__xclientsfeaturesappviewerisloggedinrelayprovider: true,
         };
-        const params = new URLSearchParams({ variables: JSON.stringify(variables) });
-        const response = await this.fetchWithTimeout(
-          `${TWITTER_API_BASE}/${queryId}/viewerQuery?${params.toString()}`,
-          {
+        const params = new URLSearchParams({ variables: JSON.stringify(variables) }).toString();
+        const fetchViewer = (id: string) =>
+          this.fetchWithTimeout(`https://api.x.com/graphql/${encodeURIComponent(id)}/${VIEWER_OPERATION}?${params}`, {
             method: 'GET',
             headers: this.getHeaders(),
-          },
-        );
-
-        if (!response.ok) {
-          const text = await response.text();
-          return { success: false, error: `HTTP ${response.status}: ${text.slice(0, 200)}` };
+          });
+        let response = await fetchViewer(queryId);
+        if (response.status === 404) {
+          const refreshed = await runtimeQueryIds.refresh([VIEWER_OPERATION], { force: true });
+          const refreshedId = refreshed?.snapshot.ids[VIEWER_OPERATION];
+          if (refreshedId && refreshedId !== queryId) {
+            response = await fetchViewer(refreshedId);
+          }
         }
 
-        // biome-ignore lint/suspicious/noExplicitAny: Twitter API response is dynamic here
-        const data: any = await response.json();
+        if (!response.ok) {
+          return { success: false, error: `Viewer query returned HTTP ${response.status}` };
+        }
+
+        const data = (await response.json()) as {
+          data?: {
+            viewer?: {
+              user_results?: {
+                result?: {
+                  rest_id?: unknown;
+                  core?: { screen_name?: unknown; name?: unknown };
+                  legacy?: { screen_name?: unknown; name?: unknown };
+                };
+              };
+            };
+          };
+        } | null;
         const result = data?.data?.viewer?.user_results?.result;
         const userId = typeof result?.rest_id === 'string' ? result.rest_id : null;
         const username =
@@ -332,8 +353,8 @@ export function withUsers<TBase extends AbstractConstructor<TwitterClientBase>>(
 
         this.clientUserId = userId;
         return { success: true, user: { id: userId, username, name: name || username } };
-      } catch (error) {
-        return { success: false, error: error instanceof Error ? error.message : String(error) };
+      } catch {
+        return { success: false, error: 'Could not complete the X viewer query' };
       }
     }
 

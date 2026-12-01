@@ -13,13 +13,13 @@ export function registerCheckCommand(program: Command, ctx: CliContext): void {
       console.log('─'.repeat(40));
 
       if (cookies.authToken) {
-        console.log(`${ctx.p('ok')}auth_token: ${cookies.authToken.slice(0, 10)}...`);
+        console.log(`${ctx.p('ok')}auth_token: found`);
       } else {
         console.log(`${ctx.p('err')}auth_token: not found`);
       }
 
       if (cookies.ct0) {
-        console.log(`${ctx.p('ok')}ct0: ${cookies.ct0.slice(0, 10)}...`);
+        console.log(`${ctx.p('ok')}ct0: found`);
       } else {
         console.log(`${ctx.p('err')}ct0: not found`);
       }
@@ -36,12 +36,13 @@ export function registerCheckCommand(program: Command, ctx: CliContext): void {
       }
 
       if (cookies.authToken && cookies.ct0) {
-        console.log(`\n${ctx.p('ok')}Ready to tweet!`);
+        console.log(`\n${ctx.p('ok')}Credentials are available. Run bird whoami to verify the session.`);
       } else {
         console.log(`\n${ctx.p('err')}Missing credentials. Options:`);
         console.log('   1. Login to x.com in Safari/Chrome/Firefox');
         console.log('   2. Set AUTH_TOKEN and CT0 environment variables');
         console.log('   3. Use --auth-token and --ct0 flags');
+        console.log('   4. Select an exported session with --credentials-file');
         process.exit(1);
       }
     });

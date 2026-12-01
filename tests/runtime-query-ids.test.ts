@@ -62,6 +62,41 @@ describe('runtime-query-ids', () => {
     expect(parsed.ids?.SearchTimeline).toBe('EEE');
   });
 
+  it('discovers viewerQuery in a nested Relay bundle and preserves existing operation IDs', async () => {
+    const cachePath = path.join(os.tmpdir(), `bird-test-${randomUUID()}`, 'query-ids.json');
+    await mkdir(path.dirname(cachePath), { recursive: true });
+    await writeFile(
+      cachePath,
+      JSON.stringify({
+        fetchedAt: new Date().toISOString(),
+        ttlMs: 60_000,
+        ids: { CreateTweet: 'existing-id' },
+        discovery: { pages: [], bundles: [] },
+      }),
+    );
+
+    const entry = 'https://abs.twimg.com/x-web/assets/entry.js';
+    const viewer = 'https://abs.twimg.com/x-web/assets/viewer.js';
+    const fetchImpl: typeof fetch = async (url) => {
+      if (String(url).startsWith('https://x.com/')) {
+        return new Response(`<script src="${entry}"></script>`);
+      }
+      if (url === entry) {
+        return new Response('import("./viewer.js")');
+      }
+      if (url === viewer) {
+        return new Response('params:{id:"discovered-id",metadata:{},name:"viewerQuery",operationKind:"query"}');
+      }
+      return new Response(null, { status: 404 });
+    };
+
+    const store = createRuntimeQueryIdStore({ cachePath, fetchImpl });
+    await store.refresh(['viewerQuery']);
+    const reloaded = createRuntimeQueryIdStore({ cachePath });
+    expect(await reloaded.getQueryId('viewerQuery')).toBe('discovered-id');
+    expect(await reloaded.getQueryId('CreateTweet')).toBe('existing-id');
+  });
+
   it('uses env cache path override and returns fresh snapshot without refreshing', async () => {
     const cacheDir = path.join(os.tmpdir(), `bird-test-${randomUUID()}`);
     await mkdir(cacheDir, { recursive: true });
